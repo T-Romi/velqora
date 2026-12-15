@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Enable NumLock
+Exec=numlockx on
+OnlyShowIn=LXQt;
+NoDisplay=true

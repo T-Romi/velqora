@@ -1,0 +1,27 @@
+#!/bin/sh
+# Installer-only: set a stable resume device and page offset for an ext4 swapfile.
+# Does not format, activate, resize or touch any existing swap device.
+set -eu
+export LC_ALL=C
+root=${1:?target root required}
+[ "$root" != / ] && [ -d "$root/etc/initramfs-tools/conf.d" ] || exit 1
+file=$root/swapfile
+[ -f "$file" ] && [ ! -L "$file" ] || exit 0
+[ "$(findmnt -n -o FSTYPE --target "$file")" = ext4 ] || exit 0
+ram_kib=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
+[ "$(stat -c %s "$file")" -ge "$((ram_kib * 1024))" ] || {
+    echo 'Velqora: insufficient disk swap for hibernation; continuing installation without configuring resume.' >&2
+    exit 0
+}
+uuid=$(findmnt -n -o UUID --target "$file")
+case "$uuid" in ''|*[!0-9a-fA-F-]*) echo 'Velqora: invalid swap filesystem UUID' >&2; exit 1;; esac
+page=$(getconf PAGESIZE)
+# FIEMAP physical offset is reported in units of the kernel page size.
+offset=$(filefrag -s -v -b"$page" "$file" | awk '$1=="0:" && $2=="0.." {sub(/\.\..*/,"",$4); print $4; exit}')
+case "$offset" in ''|*[!0-9]*) echo 'Velqora: unable to determine swapfile resume offset' >&2; exit 1;; esac
+[ "$offset" -gt 0 ] || exit 1
+install -d "$root/etc/default/grub.d"
+printf 'RESUME=UUID=%s\n' "$uuid" > "$root/etc/initramfs-tools/conf.d/resume"
+# Calamares regenerates initramfs and GRUB later in the install sequence.
+printf 'GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX} resume=UUID=%s resume_offset=%s"\n' "$uuid" "$offset" > "$root/etc/default/grub.d/60-velqora-resume.cfg"
+printf 'Velqora: configured ext4 swapfile resume (offset %s).\n' "$offset"

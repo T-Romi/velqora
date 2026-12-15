@@ -1,0 +1,7 @@
+# Keep the Debian Calamares password-quality check usable on live media.
+cracklib-runtime
+wamerican
+
+# Calamares reads the live squashfs and offers supported filesystems.
+squashfs-tools
+btrfs-progs

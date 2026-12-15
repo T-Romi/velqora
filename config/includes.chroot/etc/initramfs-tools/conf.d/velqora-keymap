@@ -1,0 +1,2 @@
+# Load the selected console keymap before requesting an encrypted root passphrase.
+KEYMAP=y

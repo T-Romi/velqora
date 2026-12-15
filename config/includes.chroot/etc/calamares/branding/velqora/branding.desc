@@ -1,0 +1,36 @@
+---
+componentName: velqora
+welcomeStyleCalamares: true
+welcomeExpandingLogo: false
+windowExpanding: normal
+windowSize: 900px,620px
+windowPlacement: center
+sidebar: widget
+navigation: widget
+
+strings:
+  productName: Velqora LXQt
+  shortProductName: Velqora
+  version: '13'
+  shortVersion: '13'
+  versionedName: Velqora LXQt for Debian 13
+  shortVersionedName: Velqora LXQt
+  bootloaderEntryName: Velqora
+  productUrl: https://github.com/T-Romi/aitest
+  supportUrl: https://www.debian.org/support
+  knownIssuesUrl: https://bugs.debian.org
+  releaseNotesUrl: https://www.debian.org/releases/trixie/releasenotes
+
+images:
+  productLogo: logo.png
+  productIcon: logo.png
+  productWelcome: logo.png
+
+slideshow:
+  - installation.png
+
+style:
+  SidebarBackground: '#11283c'
+  SidebarText: '#e9eff6'
+  SidebarTextCurrent: '#ffffff'
+  SidebarBackgroundCurrent: '#246a76'

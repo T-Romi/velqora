@@ -1,0 +1,31 @@
+#!/bin/sh
+
+apt_update() {
+    /usr/bin/sudo -- /usr/bin/nice -n 10 /usr/bin/ionice -t -c 2 -n 7 /usr/bin/apt-get "$@"
+}
+
+result=0
+case $#:${1-} in
+    0:)
+        printf '%s\n' 'Updating Debian packages…'
+        apt_update --error-on=any update && apt_update --with-new-pkgs upgrade || result=1
+
+        printf '\n%s\n' 'Updating Flatpak apps…'
+        /usr/bin/nice -n 10 /usr/bin/ionice -t -c 2 -n 7 /usr/bin/flatpak update || result=1
+        ;;
+    *)
+        printf '%s\n' 'Usage: updates' >&2
+        exit 2
+        ;;
+esac
+
+if [ "$result" -eq 0 ]; then
+    printf '\n%s\n' 'Software changes finished.'
+else
+    printf '\n%s\n' 'Some software changes could not finish. Review the messages above.' >&2
+fi
+if [ -t 0 ]; then
+    printf '%s' 'Press Enter to close this window.'
+    read -r ignored || true
+fi
+exit "$result"

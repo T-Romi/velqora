@@ -1,0 +1,22 @@
+[Default Applications]
+application/pdf=okularApplication_pdf.desktop;
+inode/directory=pcmanfm-qt.desktop;
+video/mp4=mpv.desktop;
+video/x-matroska=mpv.desktop;
+video/webm=mpv.desktop;
+video/mpeg=mpv.desktop;
+video/x-msvideo=mpv.desktop;
+audio/mpeg=mpv.desktop;
+audio/flac=mpv.desktop;
+audio/ogg=mpv.desktop;
+audio/wav=mpv.desktop;
+audio/mp4=mpv.desktop;
+application/zip=lxqt-archiver.desktop;
+application/x-7z-compressed=lxqt-archiver.desktop;
+application/x-tar=lxqt-archiver.desktop;
+application/gzip=lxqt-archiver.desktop;
+application/x-compressed-tar=lxqt-archiver.desktop;
+application/x-bzip-compressed-tar=lxqt-archiver.desktop;
+application/x-xz-compressed-tar=lxqt-archiver.desktop;
+application/x-rar=lxqt-archiver.desktop;
+application/vnd.rar=lxqt-archiver.desktop;

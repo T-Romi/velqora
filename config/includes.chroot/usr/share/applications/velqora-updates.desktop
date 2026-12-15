@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Software Updates
+Comment=Update Debian packages and Flatpak apps
+Icon=system-software-update
+Exec=qterminal -e /usr/lib/velqora/updates
+Terminal=false
+Categories=System;
+Keywords=update;upgrade;Debian;Flatpak;

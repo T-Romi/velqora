@@ -1,0 +1,40 @@
+--- a/plugin-fancymenu/lxqtfancymenu.cpp
++++ b/plugin-fancymenu/lxqtfancymenu.cpp
+@@ -28,6 +28,8 @@
+ #include "lxqtfancymenuconfiguration.h"
+ #include "lxqtfancymenuwindow.h"
+ #include "../panel/lxqtpanel.h"
++#include "../panel/lxqtpanelapplication.h"
++#include "../panel/backends/ilxqtabstractwmiface.h"
+ #include <QTimer>
+ #include <QMessageBox>
+ #include <QEvent>
+@@ -96,11 +98,28 @@
+         });
+         connect(mShortcut, &GlobalKeyShortcut::Action::activated, this, [this] {
+             if (!mHideTimer.isActive())
++            {
++                // On X11 a fullscreen client can cover the dock and retain a
++                // pointer grab. Minimize only the active fullscreen client,
++                // leaving its fullscreen state intact for taskbar restoration.
++                // Do not interfere with normal windows, menu closing or locks.
++                if (mWindow && !mWindow->isVisible() &&
++                    QGuiApplication::platformName() == QStringLiteral("xcb"))
++                {
++                    auto *backend = static_cast<LXQtPanelApplication*>(qApp)->getWMBackend();
++                    if (backend)
++                    {
++                        const auto active = backend->getActiveWindow();
++                        if (active && backend->getWindowState(active) == LXQtTaskBarWindowState::FullScreen)
++                            backend->setWindowState(active, LXQtTaskBarWindowState::Minimized);
++                    }
++                }
+                 // Delay this a little -- if we don't do this, search field
+                 // won't be able to capture focus
+                 // See <https://github.com/lxqt/lxqt-panel/pull/131> and
+                 // <https://github.com/lxqt/lxqt-panel/pull/312>
+                 mDelayedPopup.start();
++            }
+         });
+     }
+ }

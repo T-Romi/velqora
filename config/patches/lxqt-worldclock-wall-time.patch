@@ -1,0 +1,151 @@
+--- a/plugin-worldclock/lxqtworldclock.cpp
++++ b/plugin-worldclock/lxqtworldclock.cpp
+@@ -37,16 +37,23 @@
+ #include <QHBoxLayout>
+ #include <QLocale>
+ #include <QScopedArrayPointer>
++#include <QSocketNotifier>
+ #include <QTimer>
+ #include <QWheelEvent>
+ #include <QToolTip>
+ 
++#include <cerrno>
++#include <cstdint>
++#include <sys/timerfd.h>
++#include <unistd.h>
++
+ 
+ LXQtWorldClock::LXQtWorldClock(const ILXQtPanelPluginStartupInfo &startupInfo):
+     QObject(),
+     ILXQtPanelPlugin(startupInfo),
+     mPopup(nullptr),
+     mTimer(new QTimer(this)),
++    mRealtimeTimer(timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK)),
+     mUpdateInterval(1),
+     mAutoRotate(true),
+     mShowWeekNumber(true),
+@@ -67,6 +74,22 @@
+ 
+     mContent->setAlignment(Qt::AlignCenter);
+ 
++    if (mRealtimeTimer >= 0)
++    {
++        mRealtimeNotifier = new QSocketNotifier(mRealtimeTimer, QSocketNotifier::Read, this);
++        connect(mRealtimeNotifier, &QSocketNotifier::activated, this, [this] {
++            uint64_t expirations;
++            const auto size = read(mRealtimeTimer, &expirations, sizeof(expirations));
++            if (size == sizeof(expirations))
++                updateTimeText();
++            else if (size < 0 && errno == ECANCELED)
++            {
++                setTimeText();
++                restartTimer();
++            }
++        });
++    }
++
+     settingsChanged();
+ 
+     mTimer->setTimerType(Qt::PreciseTimer);
+@@ -77,6 +100,11 @@
+ 
+ LXQtWorldClock::~LXQtWorldClock()
+ {
++    if (mRealtimeNotifier)
++    {
++        mRealtimeNotifier->setEnabled(false);
++        close(mRealtimeTimer);
++    }
+     delete mMainWidget;
+ }
+ 
+@@ -95,17 +123,18 @@
+         timeZoneName = QString::fromLatin1(QTimeZone::systemTimeZoneId());
+     QTimeZone timeZone(timeZoneName.toLatin1());
+     QDateTime tzNow = now.toTimeZone(timeZone);
++    const QDateTime wholeSecond = tzNow.addMSecs(-tzNow.time().msec());
+ 
+     bool isUpToDate(true);
+     if (!mShownTime.isValid()) // first time or forced update
+     {
+         isUpToDate = false;
+         if (mUpdateInterval < 60000)
+-            mShownTime = tzNow.addMSecs(-tzNow.time().msec()); // s
++            mShownTime = wholeSecond; // s
+         else if (mUpdateInterval < 3600000)
+-            mShownTime = tzNow.addSecs(-tzNow.time().second()); // m
++            mShownTime = wholeSecond.addSecs(-tzNow.time().second()); // m
+         else
+-            mShownTime = tzNow.addSecs(-tzNow.time().minute() * 60 - tzNow.time().second()); // h
++            mShownTime = wholeSecond.addSecs(-tzNow.time().minute() * 60 - tzNow.time().second()); // h
+     }
+     else
+     {
+@@ -115,7 +144,7 @@
+             if (diff < 0 || diff >= 1)
+             {
+                 isUpToDate = false;
+-                mShownTime = tzNow.addMSecs(-tzNow.time().msec());
++                mShownTime = wholeSecond;
+             }
+         }
+         else if (mUpdateInterval < 3600000)
+@@ -123,13 +152,13 @@
+             if (diff < 0 || diff >= 60)
+             {
+                 isUpToDate = false;
+-                mShownTime = tzNow.addSecs(-tzNow.time().second());
++                mShownTime = wholeSecond.addSecs(-tzNow.time().second());
+             }
+         }
+         else if (diff < 0 || diff >= 3600)
+         {
+             isUpToDate = false;
+-            mShownTime = tzNow.addSecs(-tzNow.time().minute() * 60 - tzNow.time().second());
++            mShownTime = wholeSecond.addSecs(-tzNow.time().minute() * 60 - tzNow.time().second());
+         }
+     }
+     if (!isUpToDate)
+@@ -153,8 +182,21 @@
+ void LXQtWorldClock::restartTimer()
+ {
+     mTimer->stop();
+-    // check the time every second even if the clock doesn't show seconds
+-    // because otherwise, the shown time might be vey wrong after resume
++    if (mRealtimeNotifier)
++    {
++        // Use wall time so an expired timer is readable as soon as the system resumes.
++        const time_t period = mUpdateInterval < 60000 ? 1 : 60;
++        const time_t now = QDateTime::currentSecsSinceEpoch();
++        const itimerspec timer = {{period, 0}, {now - now % period + period, 0}};
++        if (timerfd_settime(mRealtimeTimer, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &timer, nullptr) == 0)
++        {
++            mRealtimeNotifier->setEnabled(true);
++            return;
++        }
++        mRealtimeNotifier->setEnabled(false);
++    }
++
++    // Retain second-based refresh if the realtime timer is unavailable.
+     mTimer->setInterval(1000);
+ 
+     int delay = static_cast<int>(1000 - (static_cast<long long>(QTime::currentTime().msecsSinceStartOfDay()) % 1000));
+--- a/plugin-worldclock/lxqtworldclock.h
++++ b/plugin-worldclock/lxqtworldclock.h
+@@ -43,6 +43,7 @@
+ 
+ class ActiveLabel;
+ class QTimer;
++class QSocketNotifier;
+ class LXQtWorldClockPopup;
+ 
+ 
+@@ -76,6 +77,8 @@
+     LXQtWorldClockPopup* mPopup;
+ 
+     QTimer *mTimer;
++    int mRealtimeTimer;
++    QSocketNotifier *mRealtimeNotifier = nullptr;
+     int mUpdateInterval;
+ 
+     QStringList mTimeZones;

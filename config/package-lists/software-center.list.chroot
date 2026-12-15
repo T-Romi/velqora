@@ -1,0 +1,18 @@
+# Discover and its Flatpak backend
+plasma-discover
+plasma-discover-backend-flatpak
+flatpak
+
+# Desktop integration for sandboxed applications
+xdg-desktop-portal
+xdg-desktop-portal-lxqt
+xdg-desktop-portal-gtk
+
+# Discover's recommended catalog icon sizes and KDE Qt Quick integration.
+apt-config-icons
+apt-config-icons-hidpi
+apt-config-icons-large
+apt-config-icons-large-hidpi
+libkf6breezeicons6
+qml6-module-org-kde-desktop
+qml6-module-org-kde-iconthemes

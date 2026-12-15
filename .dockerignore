@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!config/
+!config/**
+!scripts/
+!scripts/assemble-iso.sh
+!scripts/build-lxqt-panel.sh
+!scripts/build-lxqt-config.sh
+!scripts/patch-monitor.py

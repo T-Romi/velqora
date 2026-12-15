@@ -1,0 +1,160 @@
+#!/usr/bin/python3
+"""On-demand, device-filtered trace. Never open the target block device."""
+import argparse
+import os
+from pathlib import Path
+import re
+import signal
+import sys
+import time
+
+
+def read(p):
+    return p.read_text().strip()
+
+
+def write(p, value):
+    p.write_text(str(value) + '\n')
+
+
+def dev_filter(numbers):
+    # Linux kernel dev_t has 20 minor bits (not the userspace stat encoding).
+    return ' || '.join(f'dev == {(major << 20) | minor}' for major, minor in sorted(numbers))
+
+
+def descendants(disk):
+    # Include partitions and device-mapper holders, including encrypted volumes.
+    queue = [disk]
+    found = set()
+    while queue:
+        node = queue.pop().resolve()
+        if node in found:
+            continue
+        found.add(node)
+        queue.extend(p for p in node.iterdir() if (p / 'partition').is_file())
+        holders = node / 'holders'
+        if holders.is_dir():
+            queue.extend(holders.iterdir())
+    return found
+
+
+def numbers_for(nodes):
+    return {tuple(map(int, read(p / 'dev').split(':'))) for p in nodes}
+
+
+def snapshot(disk, numbers):
+    print('Disk counters:', read(disk / 'stat'))
+    print('Matching mounts (mount namespace of this command):')
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        fields = line.split()
+        if len(fields) > 5 and tuple(map(int, fields[2].split(':'))) in numbers:
+            print(line)
+    # ext4 may expose initialization state here; sysfs only, no filesystem walk.
+    for node in sorted(Path('/sys/fs/ext4').glob('*')):
+        if node.name in {p.name for p in descendants(disk)}:
+            print('ext4 sysfs:', node.name)
+
+
+def enable_event(instance, name, expression):
+    path = instance / 'events' / name
+    if not path.is_dir():
+        print('Unavailable tracepoint:', name)
+        return False
+    try:
+        write(path / 'filter', expression)
+        write(path / 'enable', 1)
+    except OSError as exc:
+        print('Could not enable', name, ':', exc)
+        return False
+    print('Tracing:', name, 'filter:', expression)
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('disk', help='whole disk name such as sdb or /dev/sdb, not a partition')
+    parser.add_argument('seconds', type=int, nargs='?', default=180)
+    args = parser.parse_args()
+    if not 1 <= args.seconds <= 3600:
+        parser.error('duration must be 1–3600 seconds')
+    if os.geteuid() != 0:
+        parser.error('run with sudo')
+    name = args.disk.removeprefix('/dev/')
+    if not re.fullmatch(r'sd[a-z]+', name):
+        parser.error('specify a whole SCSI/USB disk such as /dev/sdb')
+    disk = Path('/sys/class/block') / name
+    if not disk.is_dir() or (disk / 'partition').exists():
+        parser.error('whole disk not found in sysfs')
+    disk = disk.resolve()
+    if not any((p / 'subsystem').resolve().name == 'usb' for p in disk.parents):
+        parser.error('the selected disk is not attached over USB')
+    nodes = descendants(disk)
+    numbers = numbers_for(nodes)
+    try:
+        output_dev = os.fstat(sys.stdout.fileno()).st_dev
+        if (os.major(output_dev), os.minor(output_dev)) in numbers:
+            parser.error('save the report on the internal disk, not on the HDD being traced')
+    except OSError:
+        pass
+    print('Kernel:', os.uname().release, 'device:', name, 'duration:', args.seconds)
+    print('Devices:', ', '.join(f'{p.name} ({read(p / "dev")})' for p in sorted(nodes)))
+    print('Media change polling (sysfs):')
+    for attribute in ('removable', 'events', 'events_async', 'events_poll_msecs'):
+        path = disk / attribute
+        if path.is_file():
+            print(f'  {attribute}: {read(path) or "none"}')
+    default_poll = Path('/sys/module/block/parameters/events_dfl_poll_msecs')
+    if default_poll.is_file():
+        print(f'  default interval (ms): {read(default_poll)}')
+    print('=== Before ===')
+    snapshot(disk, numbers)
+    tracefs = next((p for p in (Path('/sys/kernel/tracing'), Path('/sys/kernel/debug/tracing')) if (p / 'instances').is_dir()), None)
+    if tracefs is None:
+        parser.error('tracefs unavailable; mount tracefs at /sys/kernel/tracing (see README)')
+    instance = tracefs / 'instances' / f'velqora-disk-{os.getpid()}'
+    instance.mkdir()
+    try:
+        write(instance / 'tracing_on', 0)
+        write(instance / 'buffer_size_kb', 512)
+        expression = dev_filter(numbers)
+        enabled = 0
+        for event in ('block/block_bio_queue', 'block/block_rq_issue', 'ext4/ext4_lazy_itable_init', 'ext4/ext4_mark_inode_dirty', 'ext4/ext4_sync_file_enter', 'jbd2/jbd2_start_commit'):
+            enabled += enable_event(instance, event, expression)
+        scsi = (disk / 'device').resolve().name.split(':')
+        if len(scsi) == 4 and all(v.isdigit() for v in scsi):
+            filt = ' && '.join(f'{key} == {value}' for key, value in zip(('host_no', 'channel', 'id', 'lun'), scsi))
+            enabled += enable_event(instance, 'scsi/scsi_dispatch_cmd_start', filt)
+        if not enabled:
+            raise RuntimeError('no usable tracepoints; cannot trace this disk')
+        print('=== Recording; leave the disk connected, Ctrl+C stops early ===', flush=True)
+        write(instance / 'tracing_on', 1)
+        try:
+            time.sleep(args.seconds)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            write(instance / 'tracing_on', 0)
+        print('=== Kernel events (task name/PID, timestamp, operation) ===')
+        with (instance / 'trace').open() as stream:
+            for line in stream:
+                print(line, end='')
+        print('\n=== Buffer statistics (check overruns) ===')
+        for stats in sorted((instance / 'per_cpu').glob('cpu*/stats')):
+            print(stats.parent.name, read(stats))
+        print('=== After ===')
+        snapshot(disk, numbers)
+    finally:
+        write(instance / 'tracing_on', 0)
+        write(instance / 'events/enable', 0)
+        instance.rmdir()
+    print('Trace complete. Kernel workers may issue deferred writes on behalf of earlier applications.')
+
+
+if __name__ == '__main__':
+    # Clean up the private tracing instance on ordinary termination too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        main()
+    except (OSError, RuntimeError) as exc:
+        print(f'disk-trace: {exc}', file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,30 @@
+# Mesa graphics and Vulkan tools
+mesa-vulkan-drivers
+libvulkan1
+vulkan-tools
+mesa-utils
+firmware-amd-graphics
+firmware-intel-graphics
+firmware-nvidia-graphics
+
+# Controller support without a gaming daemon
+steam-devices
+
+# Audio scheduling and swap under load
+rtkit
+systemd-zram-generator
+
+# Encrypted system and removable storage
+cryptsetup
+cryptsetup-initramfs
+console-setup
+keyutils
+libblockdev-crypto3
+gnome-disk-utility
+exfatprogs
+zstd
+
+# Android USB file transfer in Files
+gvfs-backends
+gvfs-fuse
+libmtp-runtime

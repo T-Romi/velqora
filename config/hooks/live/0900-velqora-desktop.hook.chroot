@@ -1,0 +1,126 @@
+#!/bin/sh
+set -eu
+
+# Register the signed Flathub remote from the bundled file. Discover can fetch
+# the catalog when the installed system is online.
+chmod 0755 /usr/lib /usr/lib/systemd /usr/lib/systemd/zram-generator.conf.d /usr/lib/velqora
+chmod 0755 /usr/lib/velqora/updates /usr/lib/velqora/idle-report /usr/lib/velqora/configure-resume /usr/lib/velqora/display-report /usr/lib/velqora/disk-trace
+flatpak remote-add --system --if-not-exists flathub /usr/share/flatpak/remotes.d/flathub.flatpakrepo
+flatpak remote-modify --system --enable --enumerate --use-for-deps --gpg-verify flathub
+flatpak remotes --system --columns=name | grep -Fxq flathub
+
+# Refresh the installed AppStream cache, not at desktop login. The Docker
+# stage has already fetched catalog metadata after installing the icon targets.
+if ! appstreamcli refresh-cache --force; then
+    echo 'Debian AppStream cache refresh failed; refresh with apt update after boot.' >&2
+fi
+
+# PackageKit is activated on demand. Use its own idle shutdown so an active
+# package transaction can finish, and preserve any explicit override.
+packagekit_config=/etc/PackageKit/PackageKit.conf
+if [ -f "$packagekit_config" ] && ! grep -Eq '^[[:space:]]*ShutdownTimeout[[:space:]]*=' "$packagekit_config"; then
+    sed -i 's/^#ShutdownTimeout=[0-9][0-9]*$/ShutdownTimeout=60/' "$packagekit_config"
+fi
+
+# Update the installer swapfile size and configure resume before initramfs/GRUB.
+fstab_module=$(find /usr/lib -path '*/calamares/modules/fstab/main.py' -type f -print)
+[ -n "$fstab_module" ] && [ -f "$fstab_module" ]
+python3 /usr/lib/velqora/patch-installer.py "$fstab_module"
+
+sed -i 's/^branding: debian$/branding: velqora/' /etc/calamares/settings.conf
+
+helpers=/usr/share/calamares/helpers
+sed -i 's|http://deb.debian.org/|https://deb.debian.org/|g;
+        s|http://security.debian.org/debian-security/|https://deb.debian.org/debian-security|g;
+        s|main non-free-firmware|main contrib non-free non-free-firmware|g' \
+    "$helpers/calamares-sources-final"
+
+# Match the live mount itself and use the amd64-only installation media index.
+sed -i '/^    if .*mount | grep \$path | cut -f3/c\    if findmnt -n --mountpoint "$path" >/dev/null; then
+        s/\[trusted=yes\]/[arch=amd64 trusted=yes]/' \
+    "$helpers/calamares-sources-media"
+
+# Retain the packaged launcher and its live session desktop shortcut.
+sed -i 's/^Name=Install Debian$/Name=Install Velqora/;
+        s/^Comment=.*/Comment=Install Velqora LXQt on this computer/;
+        s/^Icon=install-debian$/Icon=velqora/' \
+    /usr/share/applications/calamares-install-debian.desktop
+gtk-update-icon-cache -fq /usr/share/icons/hicolor
+
+# Preserve upstream Quick Launch and every other standard panel plugin.
+mkdir -p /etc/xdg/lxqt
+panel_source=/usr/share/lxqt/panel.conf
+# Replace old key values if the packaged defaults already define them.
+awk '
+    /^\[/ { menu = ($0 == "[fancymenu]"); kb = ($0 == "[kbindicator]") }
+    menu && /^(ownIcon|icon)=/ { next }
+    kb && /^(show_caps_lock|show_num_lock|show_scroll_lock|show_layout)=/ { next }
+    /^plugins=/ && $0 !~ /(^plugins=|,)kbindicator(,|$)/ {
+        if ($0 ~ /,worldclock(,|$)/) sub(/,worldclock/, ",kbindicator,worldclock")
+        else $0 = $0 ",kbindicator"
+    }
+    /^\[kbindicator\]$/ { indicator = 1 }
+    { print }
+    /^\[kbindicator\]$/ { keyboard_defaults() }
+    /^\[fancymenu\]$/ {
+        print "ownIcon=true"
+        print "icon=/usr/share/icons/hicolor/128x128/apps/velqora.png"
+    }
+    function keyboard_defaults() {
+        print "show_caps_lock=false"
+        print "show_num_lock=false"
+        print "show_scroll_lock=false"
+        print "show_layout=true"
+    }
+    END {
+        if (!indicator) {
+            print "\n[kbindicator]"
+            keyboard_defaults()
+            print "type=kbindicator\nalignment=Right"
+        }
+    }
+' "$panel_source" > /etc/xdg/lxqt/panel.conf
+grep -Eq '^plugins=([^,]+,)*quicklaunch(,|$)' /etc/xdg/lxqt/panel.conf || {
+    echo 'Missing LXQt Quick Launch in packaged panel configuration' >&2
+    exit 1
+}
+grep -Eq '^plugins=([^,]+,)*kbindicator(,|$)' /etc/xdg/lxqt/panel.conf
+test -f /usr/lib/x86_64-linux-gnu/lxqt-panel/libkbindicator.so
+grep -Fxq 'ownIcon=true' /etc/xdg/lxqt/panel.conf
+# Both live-config and Calamares copy /etc/skel into new user accounts.
+install -D -m 0644 /etc/xdg/lxqt/panel.conf /etc/skel/.config/lxqt/panel.conf
+
+# Verify that the packages behind the context menu and keyboard actions exist.
+for program in qterminal lxqt-archiver screengrab scrot slock lxqt-config lxqt-leave xdg-screensaver numlockx qps mpv qalculate-qt obs gimp kdenlive isoimagewriter qbittorrent okular setxkbmap lxqt-config-input lxqt-config-monitor pcmanfm-qt filefrag; do
+    command -v "$program" >/dev/null || { echo "Missing desktop program: $program" >&2; exit 1; }
+done
+test -f /usr/share/applications/okularApplication_pdf.desktop
+# Resolve overlapping LXQt/Openbox bindings from the same ownership table.
+keys=/etc/xdg/lxqt/globalkeyshortcuts.conf/globalkeyshortcuts.conf
+test -f "$keys"
+python3 /usr/lib/velqora/patch-globalkeys.py "$keys" /etc/skel/.config/lxqt/globalkeyshortcuts.conf
+install -m 0644 /etc/skel/.config/lxqt/globalkeyshortcuts.conf "$keys"
+# Resolve the window-manager bindings for all packaged Openbox configurations.
+for rc in /etc/xdg/openbox/rc.xml /etc/xdg/openbox/lxqt-rc.xml /etc/xdg/lxqt/openbox/rc.xml /usr/share/lxqt/openbox/lxqt-rc.xml /usr/share/lxqt/openbox/rc.xml /etc/skel/.config/openbox/rc.xml /etc/skel/.config/openbox/lxqt-rc.xml; do
+    [ -f "$rc" ] || continue
+    python3 /usr/lib/velqora/patch-openbox.py "$rc"
+done
+# LXQt uses the custom locker for menu and power-management lock requests.
+# Mask the packaged legacy XScreenSaver autostart even if installed later.
+cat > /etc/xdg/autostart/lxqt-xscreensaver-autostart.desktop <<'LOCKER'
+[Desktop Entry]
+Type=Application
+Name=XScreenSaver (disabled)
+Hidden=true
+LOCKER
+# Preserve normal system configuration; the skeleton config sets the locker.
+test -x /usr/bin/slock
+grep -Fxq 'lock_command=/usr/bin/slock' /etc/skel/.config/lxqt/lxqt.conf
+# Fail if an unexpected dependency reintroduces the removed resident apps.
+for removed in copyq xscreensaver xcape kdeconnectd; do
+    if command -v "$removed" >/dev/null; then
+        echo "Unexpected removed program installed: $removed" >&2; exit 1
+    fi
+done
+test -f /usr/share/applications/pcmanfm-qt.desktop
+test -f /usr/share/applications/lxqt-archiver.desktop

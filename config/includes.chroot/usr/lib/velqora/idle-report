@@ -1,0 +1,150 @@
+#!/usr/bin/python3
+"""Measure idle activity between two snapshots without polling or opening disks."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import time
+
+PROC = Path('/proc')
+CLOCK_TICKS = os.sysconf('SC_CLK_TCK')
+
+
+def cpu_counters():
+    return [int(value) for value in (PROC / 'stat').read_text().splitlines()[0].split()[1:9]]
+
+
+def disk_counters():
+    counters = {}
+    for line in (PROC / 'diskstats').read_text().splitlines():
+        fields = line.split()
+        # Whole devices and their partitions can report the same I/O.
+        counters[(fields[0], fields[1], fields[2])] = tuple(
+            int(fields[index]) for index in (3, 5, 7, 9))
+    return counters
+
+
+def network_counters():
+    counters = {}
+    for line in (PROC / 'net/dev').read_text().splitlines()[2:]:
+        name, _, values = line.partition(':')
+        fields = values.split()
+        counters[name.strip()] = tuple(int(fields[index]) for index in (0, 1, 8, 9))
+    return counters
+
+
+def process_counters():
+    counters = {}
+    for path in PROC.iterdir():
+        if not path.name.isdecimal() or int(path.name) == os.getpid():
+            continue
+        try:
+            stat = (path / 'stat').read_text()
+            status = (path / 'status').read_text()
+        except OSError:
+            continue
+        name = stat.split('(', 1)[1].rsplit(')', 1)[0]
+        fields = stat.rsplit(')', 1)[1].split()
+        ticks = int(fields[11]) + int(fields[12])
+        switches = sum(int(line.split()[-1]) for line in status.splitlines()
+                       if line.startswith(('voluntary_ctxt_switches:', 'nonvoluntary_ctxt_switches:')))
+        try:
+            io = dict(line.split(':', 1) for line in (path / 'io').read_text().splitlines())
+            storage = (int(io['read_bytes']), int(io['write_bytes']))
+        except (OSError, KeyError):
+            storage = None
+        counters[(int(path.name), int(fields[19]))] = (name, ticks, switches, storage)
+    return counters
+
+
+def changes(before, after):
+    for key in sorted(before.keys() & after.keys()):
+        delta = tuple(new - old for old, new in zip(before[key], after[key]))
+        if any(delta) and all(value >= 0 for value in delta):
+            yield key, delta
+
+
+def show_processes(before, after):
+    rows = []
+    for key in before.keys() & after.keys():
+        _, old_ticks, old_switches, old_storage = before[key]
+        name, ticks, switches, storage = after[key]
+        read, written = (None, None)
+        if old_storage is not None and storage is not None:
+            read, written = (new - old for old, new in zip(old_storage, storage))
+        cpu = (ticks - old_ticks) * 1000 / CLOCK_TICKS
+        context = switches - old_switches
+        if cpu or context or read or written:
+            rows.append((cpu, context, read, written, key[0], name))
+
+    print('Processes ranked by CPU, main-thread context switches, and storage I/O (up to 12 per ranking)')
+    print('cpu_ms main_switches read_B write_B pid command')
+    shown = set()
+    for rank in (range(4), (1, 0), (2, 3), (3, 2)):
+        active = [row for row in rows if (row[rank[0]] or 0) > 0]
+        for row in sorted(active, key=lambda value: tuple(value[i] or 0 for i in rank),
+                          reverse=True)[:12]:
+            cpu, switches, read, written, pid, name = row
+            if pid not in shown:
+                print(f'{cpu:.1f}', switches, '-' if read is None else read,
+                      '-' if written is None else written, pid, name)
+                shown.add(pid)
+    print(f'Processes started during sample: {len(after.keys() - before.keys())}')
+    print(f'Processes exited during sample: {len(before.keys() - after.keys())}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--seconds', type=int, default=60, help='sample duration, 1–900 seconds')
+    args = parser.parse_args()
+    if not 1 <= args.seconds <= 900:
+        parser.error('--seconds must be between 1 and 900')
+
+    print(f'Sampling for {args.seconds} seconds. Leave the desktop idle.', flush=True)
+    start = time.monotonic()
+    cpu = cpu_counters()
+    disks = disk_counters()
+    net = network_counters()
+    procs = process_counters()
+    time.sleep(args.seconds)
+    total_cpu = [new - old for old, new in zip(cpu, cpu_counters())]
+    count = sum(total_cpu)
+    if count:
+        busy = count - total_cpu[3] - total_cpu[4]
+        print(f'CPU busy {100 * busy / count:.3f}% | I/O wait {100 * total_cpu[4] / count:.3f}%'
+              f' | elapsed {time.monotonic() - start:.2f}s')
+    print('Disk activity (sector counts use 512 bytes; device and partition counts can overlap)')
+    print('device reads read_sectors writes written_sectors')
+    disk_activity = list(changes(disks, disk_counters()))
+    for key, delta in disk_activity:
+        print(key[2], *delta)
+    if not disk_activity:
+        print('No device counter changes.')
+    print('Network activity (includes loopback)')
+    print('interface rx_B rx_packets tx_B tx_packets')
+    network_activity = list(changes(net, network_counters()))
+    for name, delta in network_activity:
+        print(name, *delta)
+    if not network_activity:
+        print('No interface counter changes.')
+    show_processes(procs, process_counters())
+    for line in (PROC / 'meminfo').read_text().splitlines():
+        if line.startswith(('MemAvailable:', 'SwapTotal:', 'SwapFree:')):
+            print(line)
+
+    user_timers = ['systemctl', '--user']
+    if os.geteuid() == 0 and (user := os.environ.get('SUDO_USER')):
+        user_timers.append(f'--machine={user}@.host')
+    for heading, command in (
+        ('Devices and mount points', ['lsblk', '-o', 'NAME,TYPE,TRAN,ROTA,SIZE,MOUNTPOINTS']),
+        ('System timers', ['systemctl', 'list-timers', '--all', '--no-pager']),
+        ('User timers', [*user_timers, 'list-timers', '--all', '--no-pager']),
+        ('USB and UDisks recent messages', ['journalctl', '-b', '-u', 'udisks2', '--no-pager', '-n', '30']),
+    ):
+        print(f'\n{heading}', flush=True)
+        subprocess.run(command, check=False)
+
+
+if __name__ == '__main__':
+    main()

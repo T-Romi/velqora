@@ -1,0 +1,11 @@
+#!/bin/sh
+# Read-only session snapshot; run from a terminal in the affected X11 session.
+set -u
+printf '=== Time and release ===\n'; date -Is; cat /etc/velqora-release
+printf '\n=== Package versions ===\n'; dpkg-query -W lxqt-config lxqt-session lxqt-panel libkscreen6 xserver-xorg-core suckless-tools 2>&1
+printf '\n=== XRandR current state ===\n'; xrandr --current --verbose 2>&1
+printf '\n=== Keyboard layouts ===\n'; setxkbmap -query 2>&1
+printf '\n=== Saved monitor configuration ===\n'; cfg=${XDG_CONFIG_HOME:-$HOME/.config}/lxqt/lxqt-config-monitor.conf
+if [ -r "$cfg" ]; then cat "$cfg"; else echo 'No saved monitor configuration'; fi
+printf '\n=== Display-related session messages ===\n'; journalctl --user -b --no-pager -n 1000 2>/dev/null | grep -Ei 'lxqt-config-monitor|display device|kscreen|slock|velqora: no matching' | tail -100 || :
+printf '\n=== DRM kernel messages (if permitted) ===\n'; journalctl -k -b --no-pager 2>/dev/null | grep -Ei 'drm|i915|nouveau|amdgpu|nvidia' | tail -80 || :

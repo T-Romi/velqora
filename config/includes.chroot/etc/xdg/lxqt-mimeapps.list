@@ -1,0 +1,8 @@
+[Default Applications]
+application/pdf=okularApplication_pdf.desktop;
+inode/directory=pcmanfm-qt.desktop;
+application/zip=lxqt-archiver.desktop;
+application/x-7z-compressed=lxqt-archiver.desktop;
+application/x-tar=lxqt-archiver.desktop;
+application/gzip=lxqt-archiver.desktop;
+application/x-compressed-tar=lxqt-archiver.desktop;
