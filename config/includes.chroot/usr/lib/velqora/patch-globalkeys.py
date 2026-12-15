@@ -16,7 +16,7 @@ def canonical(key, separator):
 DEFAULTS = '''[Print.8]
 Comment=Screenshot
 Enabled=true
-Exec=screengrab, -f
+Exec=screengrab
 
 [Control%2BAlt%2BT.1]
 Comment=QTerminal
